@@ -484,6 +484,13 @@ fn run() -> Result<()> {
                     overlay.raise();
                 }
             }
+            // Fullscreen apps (games, browser video) repeatedly make themselves
+            // topmost; without this the strip stays behind them and looks gone.
+            if let Some(overlay) = &fullscreen_overlay {
+                if overlay.is_shown() {
+                    overlay.raise();
+                }
+            }
             last_raise = now;
         }
 
