@@ -9,13 +9,14 @@ use std::collections::HashSet;
 use std::mem::size_of;
 use std::sync::atomic::{AtomicU32, AtomicU8, Ordering};
 use std::sync::{Arc, Mutex};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use anyhow::{Context, Result};
 use rustfft::num_complex::Complex;
 use rustfft::{Fft, FftPlanner};
 use windows::core::{Interface, Ref, GUID, HRESULT, HSTRING, PCWSTR};
 use windows::Win32::Foundation::{CloseHandle, HANDLE, WAIT_OBJECT_0, WAIT_TIMEOUT};
+use windows::Win32::Media::Audio::Endpoints::IAudioMeterInformation;
 use windows::Win32::Media::Audio::{
     eConsole, eRender, ActivateAudioInterfaceAsync, IActivateAudioInterfaceAsyncOperation,
     IActivateAudioInterfaceCompletionHandler, IActivateAudioInterfaceCompletionHandler_Impl,
@@ -278,6 +279,19 @@ unsafe fn capture_session(shared: &Spectrum) -> Result<()> {
         }
     };
 
+    // Loopback can silently stop delivering packets, for example after the
+    // audio engine idles. The endpoint meter lets us notice the endpoint is
+    // still playing and reopen the stream instead of staying blank forever.
+    let watchdog = if app_mode {
+        None
+    } else {
+        device
+            .Activate::<IAudioMeterInformation>(CLSCTX_ALL, None)
+            .ok()
+    };
+    let mut last_audible = Instant::now();
+    let mut stall_checks = 0u8;
+
     // The process-loopback virtual device does not implement GetMixFormat, so
     // use the documented 48 kHz stereo float format. Desktop loopback uses the
     // device's real mix format.
@@ -366,6 +380,19 @@ unsafe fn capture_session(shared: &Spectrum) -> Result<()> {
             return Ok(());
         }
 
+        if last_audible.elapsed() >= Duration::from_secs(3)
+            && watchdog
+                .as_ref()
+                .map_or(false, |meter| meter.GetPeakValue().unwrap_or(0.0) > 0.01)
+        {
+            stall_checks += 1;
+            if stall_checks >= 2 {
+                anyhow::bail!("audio capture stalled; restarting");
+            }
+        } else {
+            stall_checks = 0;
+        }
+
         // A timeout just means nothing has been played for a while; keep waiting.
         let wait = WaitForSingleObject(event, 500);
         if shared.selection().generation != selection.generation {
@@ -394,6 +421,7 @@ unsafe fn capture_session(shared: &Spectrum) -> Result<()> {
             if silent {
                 mono.extend(std::iter::repeat(0.0).take(frames as usize));
             } else {
+                last_audible = Instant::now();
                 let count = frames as usize * channels;
                 if is_float {
                     push_float_samples(&mut mono, data as *const f32, count, channels);
