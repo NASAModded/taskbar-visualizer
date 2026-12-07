@@ -1,6 +1,6 @@
 [package]
 name = "taskbar-visualizer"
-version = "0.1.5"
+version = "0.1.6"
 edition = "2021"
 description = "Turns the Windows 11 taskbar into a live audio visualizer"
 license = "MIT"
